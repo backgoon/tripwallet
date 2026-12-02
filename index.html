@@ -243,7 +243,7 @@ function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); localStorage
 
 /* ===================== 자동 백업 ===================== */
 // 1) 기기 안 자동 스냅샷: 6시간마다(또는 날짜가 바뀌면) IndexedDB에 최근 30개 보관
-// 2) 바깥 백업 알림: 마지막 파일 백업 후 하루가 지나고 새 기록이 있으면 '지금 백업' 배너 (공유하기로 카톡·파일 앱 등에 저장)
+// 2) 바깥 백업 알림: 마지막 파일 백업 후 하루가 지나고 새 기록이 있으면 '지금 백업' 배너 (폰에 파일로 저장)
 const SNAP_EVERY = 6 * 3600e3, SNAP_KEEP = 30, EXPORT_EVERY = 24 * 3600e3;
 function idb(){ return new Promise((res, rej) => { try{ const r = indexedDB.open('tripwallet', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('snaps', {keyPath:'t'}); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }catch(e){ rej(e); } }); }
@@ -261,57 +261,19 @@ function autoSnap(){
 }
 function backupName(){ return `여행가계부_${(S.trip.name || 'backup').replace(/\s/g, '_')}_${nowLocal().slice(0, 16).replace(/[T:]/g, '-')}.txt`; }
 function markExported(){ try{ localStorage.setItem(KEY + '.exportAt', Date.now()); }catch(e){} renderBackupBar(); }
-// 백업 방법 선택: ① 폰에 파일로 저장(다운로드 폴더) ② 카톡 등으로 파일 보내기 ③ 텍스트 복사
-function backupFile(ext, type){ const txt = JSON.stringify(S); return {txt, name:backupName().replace(/\.txt$/, '.' + ext), type}; }
-function exportBackup(){
-  openModal(`<h3>💾 지금 백업</h3><div class="muted">한 가지만 해 두면 돼요. 폰을 바꾸거나 브라우저 데이터를 지워도 이 파일로 복원할 수 있어요.</div>
-    <button class="primary" id="bkSave">📁 폰에 파일로 저장</button><div class="muted" style="margin:4px 2px 0">다운로드 폴더(아이폰은 '파일' 앱)에 저장돼요. 복원할 때 파일 목록에서 고르면 돼요.</div>
-    <button class="btn" style="width:100%;margin-top:12px" id="bkShare">📤 카톡·드라이브 등으로 파일 보내기</button>
-    <button class="btn" style="width:100%;margin-top:8px" id="bkText">📋 텍스트로 복사</button>
-    <button class="btn" style="width:100%;margin-top:8px" id="bkClose">닫기</button>`, () => {
-    $('#bkClose').onclick = closeModal;
-    $('#bkText').onclick = () => showBackupText(JSON.stringify(S));
-    $('#bkSave').onclick = async () => {
-      const f = backupFile('json', 'application/json');
-      if (isIOS()) { // 아이폰은 공유창의 '파일에 저장'으로 저장
-        try{ const file = new File([f.txt], f.name, {type:'application/json'});
-          if (navigator.canShare && navigator.canShare({files:[file]})) { await navigator.share({files:[file]}); markExported(); closeModal(); toast('저장했어요'); return; } }catch(e){ if (e && e.name === 'AbortError') return; }
-      }
-      try{ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([f.txt], {type:f.type})); a.download = f.name;
-        document.body.appendChild(a); a.click(); a.remove(); markExported(); closeModal(); toast('다운로드 폴더에 저장했어요'); }
-      catch(e){ showBackupText(f.txt); }
-    };
-    $('#bkShare').onclick = async () => {
-      for (const [ext, type] of [['json', 'application/json'], ['csv', 'text/csv'], ['txt', 'text/plain']]) {
-        const f = backupFile(ext, type); let file, ok = false;
-        try{ file = new File([f.txt], f.name, {type}); ok = !!(navigator.canShare && navigator.canShare({files:[file]})); }catch(e){}
-        if (!ok) continue;
-        try{ await navigator.share({files:[file]}); markExported(); closeModal(); toast('보냈어요'); return; }
-        catch(e){ if (e && e.name === 'AbortError') return; }
-      }
-      toast('이 폰에서는 파일 보내기가 안 돼요 — 파일로 저장을 써 주세요');
-    };
-  });
-  return false;
+// 백업: 폰에 파일(.json)로 저장 — 안드로이드는 다운로드 폴더, 아이폰은 공유창의 '파일에 저장'
+async function exportBackup(){
+  const txt = JSON.stringify(S), name = backupName().replace(/\.txt$/, '.json');
+  if (isIOS()) {
+    try{ const file = new File([txt], name, {type:'application/json'});
+      if (navigator.canShare && navigator.canShare({files:[file]})) { await navigator.share({files:[file]}); markExported(); toast('저장했어요'); return true; } }
+    catch(e){ if (e && e.name === 'AbortError') return false; }
+  }
+  try{ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], {type:'application/json'})); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); markExported(); toast('다운로드 폴더에 저장했어요'); return true; }
+  catch(e){ toast('파일을 저장하지 못했어요'); return false; }
 }
 function isIOS(){ return /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
-function showBackupText(txt){
-  openModal(`<h3>💾 백업 텍스트</h3><div class="muted">파일로 저장할 수 없는 환경이에요. 아래 버튼으로 복사해서 카톡 '나와의 채팅'이나 메모 앱에 붙여넣어 두세요.<br>복원할 때는 설정 → 불러오기에 그대로 붙여넣으면 돼요.</div>
-    <textarea id="btTxt" class="inp" rows="6" readonly style="margin-top:10px;font-size:12px">${esc(txt)}</textarea>
-    <button class="primary" id="btCopy">전체 복사</button>${navigator.share ? '<button class="btn" style="width:100%;margin-top:8px" id="btShare">카톡 등으로 보내기</button>' : ''}
-    <button class="btn" style="width:100%;margin-top:8px" id="btClose">닫기</button>`, () => {
-    const ta = $('#btTxt');
-    $('#btCopy').onclick = async () => {
-      let ok = false;
-      try{ await navigator.clipboard.writeText(txt); ok = true; }catch(e){}
-      if (!ok) { try{ ta.focus(); ta.select(); ta.setSelectionRange(0, txt.length); ok = document.execCommand('copy'); }catch(e){} }
-      if (ok) { markExported(); toast('복사했어요 — 카톡·메모에 붙여넣기 하세요'); } else toast('글자를 길게 눌러 전체 선택 후 복사해 주세요');
-    };
-    if ($('#btShare')) $('#btShare').onclick = async () => { try{ await navigator.share({title:backupName(), text:txt}); markExported(); toast('보냈어요'); }catch(e){} };
-    $('#btClose').onclick = closeModal;
-  });
-  return false;
-}
 function needExport(){
   try{ const ex = +localStorage.getItem(KEY + '.exportAt') || 0, ch = +localStorage.getItem(KEY + '.changed') || 0;
     return (S.exp.length || S.ex.length) && ch > ex && Date.now() - ex > EXPORT_EVERY; }catch(e){ return false; }
@@ -320,7 +282,7 @@ function renderBackupBar(){
   const el = $('#backupBar'); if (!el) return;
   if (ui.hideBackup || !needExport()) { el.innerHTML = ''; return; }
   let ex = 0; try{ ex = +localStorage.getItem(KEY + '.exportAt') || 0; }catch(e){}
-  el.innerHTML = `<div class="hint" style="margin:0 0 12px;display:flex;align-items:center;gap:8px"><div style="flex:1">💾 ${ex ? '마지막 백업 후 하루가 지났어요' : '아직 폰 밖에 백업한 적이 없어요'}<br><span class="muted">카톡 '나와의 채팅'이나 파일 앱에 저장해 두면 안전해요</span></div>
+  el.innerHTML = `<div class="hint" style="margin:0 0 12px;display:flex;align-items:center;gap:8px"><div style="flex:1">💾 ${ex ? '마지막 백업 후 하루가 지났어요' : '아직 백업 파일을 저장한 적이 없어요'}<br><span class="muted">폰에 백업 파일로 저장해 두면 안전해요</span></div>
     <button class="btn small fill" data-act="doBackup">지금 백업</button><button class="btn small" data-act="laterBackup">나중에</button></div>`;
 }
 async function openSnaps(){
@@ -788,9 +750,9 @@ function openSettings(){
     <div><label class="lbl">인원</label><input id="sPeople" class="inp" inputmode="numeric" value="${t.people || 1}"></div></div>
     <button class="primary" id="sSave">저장</button>
     <h3 style="margin-top:18px">💾 백업</h3>
-    <div class="muted">기록은 이 폰의 브라우저에만 저장돼요.<br>· 자동: 6시간마다 폰 안에 백업 (실수로 지우거나 잘못 고쳤을 때 복원)<br>· 하루 한 번 '지금 백업' 알림: 카톡·파일 앱 등 폰 밖에 저장 (브라우저 데이터 삭제·폰 분실 대비)</div>
+    <div class="muted">기록은 이 폰의 브라우저에만 저장돼요.<br>· 자동: 6시간마다 폰 안에 백업 (실수로 지우거나 잘못 고쳤을 때 복원)<br>· 하루 한 번 '지금 백업' 알림: 폰에 백업 파일로 저장 (브라우저 데이터를 지워도 복원 가능)</div>
     <div class="muted" id="bInfo" style="margin-top:6px"></div>
-    <div class="btns" style="margin-top:8px"><button class="btn fill" id="bDown">💾 지금 백업</button><button class="btn" id="bSnaps">자동 백업 기록</button><button class="btn" id="bLoad">📂 백업 파일로 복원</button><button class="btn" id="bPaste">📋 텍스트로 복원</button></div>
+    <div class="btns" style="margin-top:8px"><button class="btn fill" id="bDown">💾 지금 백업</button><button class="btn" id="bSnaps">자동 백업 기록</button><button class="btn" id="bLoad">📂 백업 파일로 복원</button></div>
     <input type="file" id="bFile" style="display:none">
     <div class="grid2" style="margin-top:16px"><button class="btn danger" id="sReset">새 여행 시작(전체 삭제)</button><button class="btn" id="sClose">닫기</button></div>`, () => {
     $('#sBudget').oninput = ev => fmtInput(ev.target);
@@ -801,15 +763,10 @@ function openSettings(){
       save(); closeModal(); renderAll(); toast('저장했어요');
       if (!S.marketAt || Date.now() - S.marketAt > 6 * 3600e3) fetchRates(true);
     };
-    const json = () => JSON.stringify(S);
     $('#bDown').onclick = exportBackup;
     $('#bSnaps').onclick = openSnaps;
-    try{ const ex = +localStorage.getItem(KEY + '.exportAt') || 0; $('#bInfo').textContent = '마지막 폰 밖 백업: ' + (ex ? new Date(ex).toLocaleString('ko-KR', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '없음'); }catch(e){}
+    try{ const ex = +localStorage.getItem(KEY + '.exportAt') || 0; $('#bInfo').textContent = '마지막 파일 백업: ' + (ex ? new Date(ex).toLocaleString('ko-KR', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '없음'); }catch(e){}
     $('#bLoad').onclick = () => $('#bFile').click();
-    $('#bPaste').onclick = async () => {
-      const txt = await dlg('복사해 둔 백업 텍스트를 붙여넣으세요.', {area:true});
-      if (txt && txt.trim()) importJson(txt.trim());
-    };
     $('#bFile').onchange = ev => { const f = ev.target.files[0]; ev.target.value = ''; if (!f) return; const r = new FileReader(); r.onload = () => importJson(r.result); r.readAsText(f); };
     $('#sReset').onclick = async () => { if (!await dlg('모든 기록을 지우고 새 여행을 시작할까요?\n(지금 기록은 자동 백업에 남겨 둬요)')) return; await snapNow('새 여행 시작 전'); S = defState(); save(); closeModal(); renderAll(); openSettings(); };
   });
