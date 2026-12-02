@@ -1,0 +1,9 @@
+{
+  "name": "Woo's 여행 가계부",
+  "short_name": "여행가계부",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#fff0f3",
+  "theme_color": "#1a3a6d",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
