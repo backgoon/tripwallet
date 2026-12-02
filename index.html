@@ -259,16 +259,42 @@ function autoSnap(){
   let last = 0; try{ last = +localStorage.getItem(KEY + '.snapAt') || 0; }catch(e){}
   if (Date.now() - last > SNAP_EVERY || new Date(last).toDateString() !== new Date().toDateString()) snapNow('자동');
 }
-function backupName(){ return `여행가계부_${(S.trip.name || 'backup').replace(/\s/g, '_')}_${nowLocal().slice(0, 16).replace(/[T:]/g, '-')}.json`; }
+function backupName(){ return `여행가계부_${(S.trip.name || 'backup').replace(/\s/g, '_')}_${nowLocal().slice(0, 16).replace(/[T:]/g, '-')}.txt`; }
+function markExported(){ try{ localStorage.setItem(KEY + '.exportAt', Date.now()); }catch(e){} renderBackupBar(); }
+// 폰마다 허용하는 방식이 달라서 차례로 시도: ① 파일 공유(.txt) ② 파일 저장(다운로드) ③ 백업 텍스트를 화면에 띄워 복사
 async function exportBackup(){
-  const name = backupName(), blob = new Blob([JSON.stringify(S)], {type:'application/json'});
-  try{
-    const f = new File([blob], name, {type:'application/json'});
-    if (navigator.canShare && navigator.canShare({files:[f]})) { await navigator.share({files:[f], title:name}); }
-    else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); }
-    try{ localStorage.setItem(KEY + '.exportAt', Date.now()); }catch(e){}
-    renderBackupBar(); toast('백업했어요'); return true;
-  }catch(e){ if (e && e.name === 'AbortError') return false; toast('내보내기가 막혀 있어요 — 텍스트 복사를 써 주세요'); return false; }
+  const name = backupName(), txt = JSON.stringify(S);
+  let file = null; try{ file = new File([txt], name, {type:'text/plain'}); }catch(e){}
+  if (file && navigator.canShare && navigator.share) {
+    let ok = false; try{ ok = navigator.canShare({files:[file]}); }catch(e){}
+    if (ok) {
+      try{ await navigator.share({files:[file], title:name}); markExported(); toast('백업했어요'); return true; }
+      catch(e){ if (e && e.name === 'AbortError') return false; }
+    }
+  }
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!isIOS) {
+    try{ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], {type:'text/plain'})); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove(); markExported(); toast('다운로드 폴더에 저장했어요'); return true; }catch(e){}
+  }
+  return showBackupText(txt);
+}
+function showBackupText(txt){
+  openModal(`<h3>💾 백업 텍스트</h3><div class="muted">파일로 저장할 수 없는 환경이에요. 아래 버튼으로 복사해서 카톡 '나와의 채팅'이나 메모 앱에 붙여넣어 두세요.<br>복원할 때는 설정 → 불러오기에 그대로 붙여넣으면 돼요.</div>
+    <textarea id="btTxt" class="inp" rows="6" readonly style="margin-top:10px;font-size:12px">${esc(txt)}</textarea>
+    <button class="primary" id="btCopy">전체 복사</button>${navigator.share ? '<button class="btn" style="width:100%;margin-top:8px" id="btShare">카톡 등으로 보내기</button>' : ''}
+    <button class="btn" style="width:100%;margin-top:8px" id="btClose">닫기</button>`, () => {
+    const ta = $('#btTxt');
+    $('#btCopy').onclick = async () => {
+      let ok = false;
+      try{ await navigator.clipboard.writeText(txt); ok = true; }catch(e){}
+      if (!ok) { try{ ta.focus(); ta.select(); ta.setSelectionRange(0, txt.length); ok = document.execCommand('copy'); }catch(e){} }
+      if (ok) { markExported(); toast('복사했어요 — 카톡·메모에 붙여넣기 하세요'); } else toast('글자를 길게 눌러 전체 선택 후 복사해 주세요');
+    };
+    if ($('#btShare')) $('#btShare').onclick = async () => { try{ await navigator.share({title:backupName(), text:txt}); markExported(); toast('보냈어요'); }catch(e){} };
+    $('#btClose').onclick = closeModal;
+  });
+  return false;
 }
 function needExport(){
   try{ const ex = +localStorage.getItem(KEY + '.exportAt') || 0, ch = +localStorage.getItem(KEY + '.changed') || 0;
@@ -749,7 +775,7 @@ function openSettings(){
     <div class="muted">기록은 이 폰의 브라우저에만 저장돼요.<br>· 자동: 6시간마다 폰 안에 백업 (실수로 지우거나 잘못 고쳤을 때 복원)<br>· 하루 한 번 '지금 백업' 알림: 카톡·파일 앱 등 폰 밖에 저장 (브라우저 데이터 삭제·폰 분실 대비)</div>
     <div class="muted" id="bInfo" style="margin-top:6px"></div>
     <div class="btns" style="margin-top:8px"><button class="btn fill" id="bDown">지금 백업(공유·저장)</button><button class="btn" id="bSnaps">자동 백업 기록</button><button class="btn" id="bCopy">텍스트 복사</button><button class="btn" id="bLoad">불러오기</button></div>
-    <input type="file" id="bFile" accept=".json,application/json" style="display:none">
+    <input type="file" id="bFile" accept=".json,.txt,application/json,text/plain" style="display:none">
     <div class="grid2" style="margin-top:16px"><button class="btn danger" id="sReset">새 여행 시작(전체 삭제)</button><button class="btn" id="sClose">닫기</button></div>`, () => {
     $('#sBudget').oninput = ev => fmtInput(ev.target);
     $('#sClose').onclick = closeModal;
@@ -763,7 +789,7 @@ function openSettings(){
     $('#bDown').onclick = exportBackup;
     $('#bSnaps').onclick = openSnaps;
     try{ const ex = +localStorage.getItem(KEY + '.exportAt') || 0; $('#bInfo').textContent = '마지막 폰 밖 백업: ' + (ex ? new Date(ex).toLocaleString('ko-KR', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '없음'); }catch(e){}
-    $('#bCopy').onclick = () => toast(copyText(json()) ? '백업 텍스트를 복사했어요 (메모장 등에 붙여넣기)' : '복사하지 못했어요');
+    $('#bCopy').onclick = () => showBackupText(json());
     $('#bLoad').onclick = async () => {
       const txt = await dlg('백업 텍스트를 붙여넣으세요.\n비워두고 확인을 누르면 파일을 고를 수 있어요.', {area:true});
       if (txt === null) return; if (!txt.trim()) return $('#bFile').click(); importJson(txt);
