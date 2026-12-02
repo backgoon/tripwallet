@@ -155,6 +155,7 @@ nav.bottom button.on{color:var(--blue)}
       <input id="memo" class="inp" placeholder="메모 (예: 반미, 그랩, 마트)">
       <button class="primary" id="saveExp">지출 기록하기</button>
     </div>
+    <div id="backupBar"></div>
     <div class="card" id="todayCard"></div>
   </section>
 
@@ -238,7 +239,59 @@ function load(){
   return defState();
 }
 let S = load();
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); localStorage.setItem(KEY + '.changed', Date.now()); }catch(e){} autoSnap(); }
+
+/* ===================== 자동 백업 ===================== */
+// 1) 기기 안 자동 스냅샷: 6시간마다(또는 날짜가 바뀌면) IndexedDB에 최근 30개 보관
+// 2) 바깥 백업 알림: 마지막 파일 백업 후 하루가 지나고 새 기록이 있으면 '지금 백업' 배너 (공유하기로 카톡·파일 앱 등에 저장)
+const SNAP_EVERY = 6 * 3600e3, SNAP_KEEP = 30, EXPORT_EVERY = 24 * 3600e3;
+function idb(){ return new Promise((res, rej) => { try{ const r = indexedDB.open('tripwallet', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('snaps', {keyPath:'t'}); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }catch(e){ rej(e); } }); }
+async function snapList(){ try{ const db = await idb(); return await new Promise(res => { const q = db.transaction('snaps').objectStore('snaps').getAll(); q.onsuccess = () => res(q.result.sort((a, b) => b.t - a.t)); q.onerror = () => res([]); }); }catch(e){ return []; } }
+async function snapNow(reason){
+  try{ if (!S.exp.length && !S.ex.length) return; const db = await idb(), t = Date.now();
+    await new Promise(res => { const tx = db.transaction('snaps', 'readwrite'); tx.objectStore('snaps').put({t, reason, n:S.exp.length, data:JSON.stringify(S)}); tx.oncomplete = res; tx.onerror = res; });
+    localStorage.setItem(KEY + '.snapAt', t);
+    const all = await snapList(); if (all.length > SNAP_KEEP) { const tx = db.transaction('snaps', 'readwrite'); all.slice(SNAP_KEEP).forEach(x => tx.objectStore('snaps').delete(x.t)); }
+  }catch(e){}
+}
+function autoSnap(){
+  let last = 0; try{ last = +localStorage.getItem(KEY + '.snapAt') || 0; }catch(e){}
+  if (Date.now() - last > SNAP_EVERY || new Date(last).toDateString() !== new Date().toDateString()) snapNow('자동');
+}
+function backupName(){ return `여행가계부_${(S.trip.name || 'backup').replace(/\s/g, '_')}_${nowLocal().slice(0, 16).replace(/[T:]/g, '-')}.json`; }
+async function exportBackup(){
+  const name = backupName(), blob = new Blob([JSON.stringify(S)], {type:'application/json'});
+  try{
+    const f = new File([blob], name, {type:'application/json'});
+    if (navigator.canShare && navigator.canShare({files:[f]})) { await navigator.share({files:[f], title:name}); }
+    else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); }
+    try{ localStorage.setItem(KEY + '.exportAt', Date.now()); }catch(e){}
+    renderBackupBar(); toast('백업했어요'); return true;
+  }catch(e){ if (e && e.name === 'AbortError') return false; toast('내보내기가 막혀 있어요 — 텍스트 복사를 써 주세요'); return false; }
+}
+function needExport(){
+  try{ const ex = +localStorage.getItem(KEY + '.exportAt') || 0, ch = +localStorage.getItem(KEY + '.changed') || 0;
+    return (S.exp.length || S.ex.length) && ch > ex && Date.now() - ex > EXPORT_EVERY; }catch(e){ return false; }
+}
+function renderBackupBar(){
+  const el = $('#backupBar'); if (!el) return;
+  if (ui.hideBackup || !needExport()) { el.innerHTML = ''; return; }
+  let ex = 0; try{ ex = +localStorage.getItem(KEY + '.exportAt') || 0; }catch(e){}
+  el.innerHTML = `<div class="hint" style="margin:0 0 12px;display:flex;align-items:center;gap:8px"><div style="flex:1">💾 ${ex ? '마지막 백업 후 하루가 지났어요' : '아직 폰 밖에 백업한 적이 없어요'}<br><span class="muted">카톡 '나와의 채팅'이나 파일 앱에 저장해 두면 안전해요</span></div>
+    <button class="btn small fill" data-act="doBackup">지금 백업</button><button class="btn small" data-act="laterBackup">나중에</button></div>`;
+}
+async function openSnaps(){
+  const list = await snapList();
+  openModal(`<h3>🕘 자동 백업 기록</h3><div class="muted">이 폰 안에 6시간마다 자동으로 저장돼요 (최근 ${SNAP_KEEP}개).</div>` +
+    (list.length ? list.map(x => `<div class="ex-item between"><div><b>${new Date(x.t).toLocaleString('ko-KR', {month:'numeric', day:'numeric', weekday:'short', hour:'2-digit', minute:'2-digit'})}</b><br><span class="muted">${esc(x.reason)} · 지출 ${x.n}건</span></div><button class="btn small" data-restore="${x.t}">이때로 복원</button></div>`).join('') : '<div class="empty">아직 자동 백업이 없어요</div>')
+    + `<button class="btn" style="width:100%;margin-top:12px" id="snClose">닫기</button>`, () => {
+    $('#snClose').onclick = openSettings;
+    $('#sheet').onclick = async ev => { const b = ev.target.closest('[data-restore]'); if (!b) return; const x = list.find(v => v.t == b.dataset.restore);
+      if (!x || !await dlg('이 시점으로 되돌릴까요?\n(지금 상태도 자동 백업에 먼저 저장해 둬요)')) return;
+      await snapNow('복원 전'); S = Object.assign(defState(), JSON.parse(x.data)); save(); closeModal(); renderAll(); toast('복원했어요'); };
+  });
+}
 const ui = {tab:'home', payCur:null, method:'cash', cat:'food'};
 
 /* ===================== 유틸 ===================== */
@@ -693,8 +746,9 @@ function openSettings(){
     <div><label class="lbl">인원</label><input id="sPeople" class="inp" inputmode="numeric" value="${t.people || 1}"></div></div>
     <button class="primary" id="sSave">저장</button>
     <h3 style="margin-top:18px">💾 백업</h3>
-    <div class="muted">기록은 이 폰의 브라우저에만 저장돼요. 브라우저 데이터를 지우면 사라지니 가끔 백업해 두세요.</div>
-    <div class="btns" style="margin-top:8px"><button class="btn" id="bDown">파일로 내보내기</button><button class="btn" id="bCopy">텍스트 복사</button><button class="btn" id="bLoad">불러오기</button></div>
+    <div class="muted">기록은 이 폰의 브라우저에만 저장돼요.<br>· 자동: 6시간마다 폰 안에 백업 (실수로 지우거나 잘못 고쳤을 때 복원)<br>· 하루 한 번 '지금 백업' 알림: 카톡·파일 앱 등 폰 밖에 저장 (브라우저 데이터 삭제·폰 분실 대비)</div>
+    <div class="muted" id="bInfo" style="margin-top:6px"></div>
+    <div class="btns" style="margin-top:8px"><button class="btn fill" id="bDown">지금 백업(공유·저장)</button><button class="btn" id="bSnaps">자동 백업 기록</button><button class="btn" id="bCopy">텍스트 복사</button><button class="btn" id="bLoad">불러오기</button></div>
     <input type="file" id="bFile" accept=".json,application/json" style="display:none">
     <div class="grid2" style="margin-top:16px"><button class="btn danger" id="sReset">새 여행 시작(전체 삭제)</button><button class="btn" id="sClose">닫기</button></div>`, () => {
     $('#sBudget').oninput = ev => fmtInput(ev.target);
@@ -706,20 +760,21 @@ function openSettings(){
       if (!S.marketAt || Date.now() - S.marketAt > 6 * 3600e3) fetchRates(true);
     };
     const json = () => JSON.stringify(S);
-    $('#bDown').onclick = () => { try{ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json()], {type:'application/json'}));
-      a.download = `여행가계부_${(t.name || 'backup').replace(/\s/g, '_')}_${nowLocal().slice(0, 10)}.json`; a.click(); }catch(e){ toast('내보내기가 막혀 있어요 — 텍스트 복사를 써 주세요'); } };
+    $('#bDown').onclick = exportBackup;
+    $('#bSnaps').onclick = openSnaps;
+    try{ const ex = +localStorage.getItem(KEY + '.exportAt') || 0; $('#bInfo').textContent = '마지막 폰 밖 백업: ' + (ex ? new Date(ex).toLocaleString('ko-KR', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '없음'); }catch(e){}
     $('#bCopy').onclick = () => toast(copyText(json()) ? '백업 텍스트를 복사했어요 (메모장 등에 붙여넣기)' : '복사하지 못했어요');
     $('#bLoad').onclick = async () => {
       const txt = await dlg('백업 텍스트를 붙여넣으세요.\n비워두고 확인을 누르면 파일을 고를 수 있어요.', {area:true});
       if (txt === null) return; if (!txt.trim()) return $('#bFile').click(); importJson(txt);
     };
     $('#bFile').onchange = ev => { const f = ev.target.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => importJson(r.result); r.readAsText(f); };
-    $('#sReset').onclick = async () => { if (!await dlg('모든 기록을 지우고 새 여행을 시작할까요?\n(먼저 백업을 권해요)')) return; S = defState(); save(); closeModal(); renderAll(); openSettings(); };
+    $('#sReset').onclick = async () => { if (!await dlg('모든 기록을 지우고 새 여행을 시작할까요?\n(지금 기록은 자동 백업에 남겨 둬요)')) return; await snapNow('새 여행 시작 전'); S = defState(); save(); closeModal(); renderAll(); openSettings(); };
   });
 }
 async function importJson(txt){
   try{ const s = JSON.parse(txt); if (!s.v || !s.trip) throw 0; if (!await dlg('지금 기록을 백업 내용으로 바꿀까요?')) return;
-    S = Object.assign(defState(), s); save(); closeModal(); renderAll(); toast('불러왔어요'); }catch(e){ toast('백업 형식이 올바르지 않아요'); }
+    await snapNow('불러오기 전'); S = Object.assign(defState(), s); save(); closeModal(); renderAll(); toast('불러왔어요'); }catch(e){ toast('백업 형식이 올바르지 않아요'); }
 }
 
 /* ===================== 모달 ===================== */
@@ -728,7 +783,7 @@ function closeModal(){ $('#modal').classList.remove('open'); $('#sheet').innerHT
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
 
 /* ===================== 이벤트 ===================== */
-function renderAll(){ renderTop(); renderHome(); renderList(); renderWallet(); renderCalc(); renderPlaces(); }
+function renderAll(){ renderBackupBar(); renderTop(); renderHome(); renderList(); renderWallet(); renderCalc(); renderPlaces(); }
 document.querySelectorAll('nav.bottom button').forEach(b => b.onclick = () => {
   ui.tab = b.dataset.tab;
   document.querySelectorAll('nav.bottom button').forEach(x => x.classList.toggle('on', x === b));
@@ -784,6 +839,8 @@ document.addEventListener('click', async e => {
     case 'recalc': if (!await dlg(`지난 ${c.unit} 지출을 모두 지금 환율(${rateLabel(cur)})로 다시 계산할까요?`)) return;
       S.exp.forEach(e => { if (e.cur === cur) { e.krw = calcKrw(e.amt, e.cur, e.method); e.rate = rateOf(cur); } }); toast('다시 계산했어요'); break;
     case 'addPlace': return openPlace(null);
+    case 'doBackup': return exportBackup();
+    case 'laterBackup': ui.hideBackup = true; return renderBackupBar();
     case 'openGrab': return openGrab(null);
     default: return;
   }
@@ -799,6 +856,7 @@ $('#driver').onclick = () => $('#driver').classList.remove('open');
 
 /* ===================== 시작 ===================== */
 renderAll();
+try{ navigator.storage && navigator.storage.persist && navigator.storage.persist(); }catch(e){}
 if (!S.trip.setup) openSettings();
 if (navigator.onLine && (!S.marketAt || Date.now() - S.marketAt > 6 * 3600e3)) fetchRates(true);
 if ('serviceWorker' in navigator && location.protocol === 'https:' && /github\.io$/.test(location.hostname)) {
